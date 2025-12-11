@@ -7,6 +7,9 @@ const jwt = require('jsonwebtoken');
 const nodemailer = require('nodemailer');
 const { Client } = require('pg');
 const { createCanvas, Image } = require('canvas');
+const PDFDocument = require('pdfkit');
+
+
 
 const app = express();
 app.use(cors());
@@ -652,7 +655,7 @@ createAuthRoutes().then(authRouter => {
 
   app.use('/api/courier', courierRouter);
 
-    // ---------------- ADMIN API ----------------
+  // ---------------- ADMIN API ----------------
 
   // Получить всех пользователей
   app.get('/api/admin/users', authMiddleware, adminOnly, async (req, res) => {
@@ -684,6 +687,101 @@ createAuthRoutes().then(authRouter => {
     }
   });
 
+// 👉 NEW ROUTE: PDF report of all orders
+app.get('/api/admin/orders/report-pdf', authMiddleware, adminOnly, async (req, res) => {
+  try {
+    const q = await db.query(
+      `
+      SELECT 
+        o.*,
+        u.email,
+        u.firstname AS user_firstname,
+        u.lastname  AS user_lastname
+      FROM orders o
+      LEFT JOIN users u ON u.id = o.user_id
+      ORDER BY o.id ASC
+      `
+    );
+    const orders = q.rows;
+
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader(
+      "Content-Disposition",
+      'attachment; filename="orders-report.pdf"'
+    );
+
+    const doc = new PDFDocument({ margin: 40 });
+    doc.pipe(res);
+
+    // Use built-in Helvetica (ASCII-safe)
+    doc.font("Helvetica");
+
+    doc
+      .fontSize(20)
+      .text("Orders report", { align: "center" })
+      .moveDown(0.5);
+
+    doc
+      .fontSize(12)
+      .text(`Generated at: ${new Date().toLocaleString("en-GB")}`, {
+        align: "right",
+      })
+      .moveDown(1);
+
+    if (orders.length === 0) {
+      doc.fontSize(14).text("No orders.");
+      doc.end();
+      return;
+    }
+
+    orders.forEach((o, index) => {
+      const deliveryDate = o.delivery_date
+        ? new Date(o.delivery_date).toLocaleDateString("en-GB")
+        : "N/A";
+      const deliveryTime = o.delivery_time
+        ? o.delivery_time.toString().slice(0, 5)
+        : "N/A";
+
+      const nameParts = [];
+      if (o.user_firstname) nameParts.push(o.user_firstname);
+      if (o.user_lastname)  nameParts.push(o.user_lastname);
+      const fullName = nameParts.join(" ");
+
+      doc
+        .fontSize(14)
+        .text(`Order #${o.id}`, { underline: true });
+
+      doc.fontSize(11);
+      doc.text(`User: [${o.user_id ?? "N/A"}] ${fullName || "N/A"} (${o.email || "-"})`);
+      doc.text(`Status: ${o.order_status || "N/A"}`);
+      doc.text(`Weight: ${o.weight ?? "N/A"} kg`);
+      doc.text(`Price: ${o.price ?? "N/A"} UAH`);
+      doc.text(`Delivery date: ${deliveryDate}`);
+      doc.text(`Delivery time: ${deliveryTime}`);
+      if (o.comment) {
+        doc.text(`Comment: ${o.comment}`);
+      }
+
+      if (index !== orders.length - 1) {
+        doc.moveDown(0.5);
+        doc
+          .moveTo(40, doc.y)
+          .lineTo(550, doc.y)
+          .strokeColor("#aaaaaa")
+          .stroke();
+        doc.moveDown(0.5);
+      }
+    });
+
+    doc.end();
+  } catch (err) {
+    console.error("admin/orders/report-pdf error:", err);
+    if (!res.headersSent) {
+      res.status(500).json({ success: false, message: "PDF generation error" });
+    }
+  }
+});
+
 
   // Optional: endpoint to view all orders (admin) - not protected here, but you can add role checks
   app.get('/api/all-orders', async (req, res) => {
@@ -695,6 +793,7 @@ createAuthRoutes().then(authRouter => {
       res.status(500).json({ success: false, message: 'Server error' });
     }
   });
+
 
   // root
   app.get('/', (req, res) => res.json({ status: 'OK', serverTime: new Date().toISOString() }));
